@@ -11,6 +11,9 @@ public sealed class Form1 : Form
     private readonly Label currentMode = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
     private readonly ComboBox gameMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Game display mode" };
     private readonly ComboBox desktopMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Desktop display mode" };
+    private readonly Button testMode = new() { Text = "Test game mode", AutoSize = true, Anchor = AnchorStyles.Left, Enabled = false };
+    private readonly Label testStatus = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
+    private bool testing;
     private bool updatingDisplays;
     private bool firstActivation = true;
 
@@ -28,7 +31,7 @@ public sealed class Form1 : Form
             AutoScroll = true,
             Padding = new Padding(20),
             ColumnCount = 2,
-            RowCount = 15
+            RowCount = 18
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -81,7 +84,22 @@ public sealed class Form1 : Form
         };
         layout.Controls.Add(note, 0, 14);
         layout.SetColumnSpan(note, 2);
-        gameMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode); };
+        var rollbackWarning = new Label
+        {
+            Text = "The previous mode will be restored after 15 seconds if not confirmed. Restoration is an attempt and may fail during shutdown, session termination, or if the temporary process fails.",
+            AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0)
+        };
+        layout.Controls.Add(rollbackWarning, 0, 15);
+        layout.SetColumnSpan(rollbackWarning, 2);
+        testMode.Click += TestGameMode;
+        layout.Controls.Add(testMode, 0, 16);
+        layout.Controls.Add(testStatus, 0, 17);
+        layout.SetColumnSpan(testStatus, 2);
+        gameMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (!updatingDisplays && gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode);
+            UpdateTestButton();
+        };
         desktopMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && desktopMode.SelectedItem is DisplayMode mode) displays.SelectDesktop(mode); };
         Controls.Add(layout);
         Activated += (_, _) =>
@@ -92,6 +110,36 @@ public sealed class Form1 : Form
         };
         RefreshSelection();
         ShowDisplays();
+    }
+
+    private async void TestGameMode(object? sender, EventArgs e)
+    {
+        testing = true;
+        UpdateTestButton();
+        testStatus.Text = "Preparing verified NirCmd…";
+        try
+        {
+            string executable = await NirCmd.EnsureAsync();
+            testStatus.Text = "Testing display mode…";
+            await ResolutionTest.RunAsync(this, executable, displays);
+            testStatus.Text = "";
+        }
+        catch (Exception ex)
+        {
+            testStatus.Text = $"Could not test the display mode: {ex.Message}";
+        }
+        finally
+        {
+            testing = false;
+            RefreshDisplays();
+            UpdateTestButton();
+        }
+    }
+
+    private void UpdateTestButton()
+    {
+        testMode.Enabled = !testing && displays.IsAvailable && displays.GameMode is not null;
+        gameMode.Enabled = desktopMode.Enabled = !testing && displays.IsAvailable;
     }
 
     private void ChooseGame(object? sender, EventArgs e)
@@ -140,5 +188,6 @@ public sealed class Form1 : Form
         if (snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.Modes.Count == 0)
             currentMode.Text += " No selectable driver modes found; refresh displays to retry.";
         updatingDisplays = false;
+        UpdateTestButton();
     }
 }

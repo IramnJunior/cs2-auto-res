@@ -6,6 +6,8 @@ CS2 AutoRes is a Windows desktop application for configuring resolution changes 
 
 The configurator detects Steam libraries and the CS2 executable, or lets you choose an existing `cs2.exe` manually. It lists connected displays and allows choosing game and desktop modes reported by the primary display's driver. Selections remain in memory as drafts and are lost when the window closes. Opening the configurator or changing a selection does not change the display, install or update automation, change scheduled tasks, or change audit policies.
 
+You can explicitly test the selected game mode. The application downloads and verifies NirCmd from NirSoft when needed and keeps its files in a protected per-user directory. Confirm within 15 seconds to keep the tested mode; otherwise an independent temporary process attempts to restore the mode that was active before the test. Restoration is not guaranteed during shutdown, session termination, process failure, or driver failure. Testing does not install or update automation.
+
 Refresh rates are integer labels reported by Windows, not guarantees of exact fractional timings. If the primary monitor changes, update the configuration; until then saved values may be applied to the new primary monitor.
 
 ## Build and run

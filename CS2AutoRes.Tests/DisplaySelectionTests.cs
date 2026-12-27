@@ -63,4 +63,23 @@ public sealed class DisplaySelectionTests
         Assert.IsNull(selection.DesktopMode);
         Assert.IsFalse(selection.SelectDesktop(Custom60));
     }
+
+    [TestMethod]
+    public void DefaultsDesktopAfterInitialDetectionRecovers()
+    {
+        var selection = new DisplaySelection(new DisplaySnapshot([], null, []));
+        selection.Refresh(Snapshot("first", Custom59, Custom60));
+        Assert.AreEqual(Custom60, selection.DesktopMode);
+        selection.Refresh(Snapshot("second", Custom59, Custom60));
+        Assert.IsNull(selection.DesktopMode);
+    }
+
+    [TestMethod]
+    public void CannotSelectWhenCurrentModeIsUnavailable()
+    {
+        var snapshot = Snapshot("first", Custom59, Custom60) with { CurrentMode = null };
+        var selection = new DisplaySelection(snapshot);
+        Assert.IsFalse(selection.SelectGame(Custom59));
+        Assert.IsFalse(selection.SelectDesktop(Custom60));
+    }
 }

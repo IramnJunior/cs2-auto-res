@@ -12,6 +12,7 @@ public sealed class Form1 : Form
     private readonly ComboBox gameMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Game display mode" };
     private readonly ComboBox desktopMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Desktop display mode" };
     private bool updatingDisplays;
+    private bool firstActivation = true;
 
     public Form1()
     {
@@ -83,7 +84,12 @@ public sealed class Form1 : Form
         gameMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode); };
         desktopMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && desktopMode.SelectedItem is DisplayMode mode) displays.SelectDesktop(mode); };
         Controls.Add(layout);
-        Activated += (_, _) => { RefreshSelection(); RefreshDisplays(); };
+        Activated += (_, _) =>
+        {
+            RefreshSelection();
+            if (firstActivation) firstActivation = false;
+            else RefreshDisplays();
+        };
         RefreshSelection();
         ShowDisplays();
     }
@@ -130,7 +136,7 @@ public sealed class Form1 : Form
         }
         gameMode.SelectedItem = displays.GameMode;
         desktopMode.SelectedItem = displays.DesktopMode;
-        gameMode.Enabled = desktopMode.Enabled = snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.Modes.Count > 0;
+        gameMode.Enabled = desktopMode.Enabled = displays.IsAvailable;
         if (snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.Modes.Count == 0)
             currentMode.Text += " No selectable driver modes found; refresh displays to retry.";
         updatingDisplays = false;

@@ -106,6 +106,50 @@ public sealed class ResolutionTestTests
     }
 
     [TestMethod]
+    public async Task ChangedPrimaryDoesNotApplyRecoveryToAnotherDisplay()
+    {
+        var environment = new FakeEnvironment();
+        var run = ResolutionTest.ExecuteAsync(environment, Game, Before);
+        await environment.Expect("START ");
+        environment.CompleteApply(Game);
+        await environment.Expect("APPLIED");
+        environment.LoseDisplay();
+        environment.Advance(TimeSpan.FromSeconds(15));
+        await environment.Expect("RESULT The original primary display is unavailable");
+        await run;
+        CollectionAssert.AreEqual(new[] { Game }, environment.Started.ToArray());
+    }
+
+    [TestMethod]
+    public async Task TestWaitsForUnstoppableApplyBeforeRecovering()
+    {
+        var environment = new FakeEnvironment { IgnoreApplyKill = true };
+        var run = ResolutionTest.ExecuteAsync(environment, Game, Before);
+        await environment.Expect("START ");
+        environment.Advance(TimeSpan.FromSeconds(15));
+        await environment.Expect("RESULT The test process could not be stopped");
+        Assert.IsFalse(run.IsCompleted);
+        environment.CompleteApply(Game);
+        await run;
+        CollectionAssert.AreEqual(new[] { Game, Before }, environment.Started.ToArray());
+    }
+
+    [TestMethod]
+    public async Task TestWaitsForUnstoppableRecoveryBeforeReleasingWorker()
+    {
+        var environment = new FakeEnvironment { IgnoreRestoreKill = true };
+        var run = ResolutionTest.ExecuteAsync(environment, Game, Before);
+        await environment.Expect("START ");
+        environment.CompleteApply(Game);
+        await environment.Expect("APPLIED");
+        environment.Advance(TimeSpan.FromSeconds(15));
+        await environment.Expect("RESULT The test expired");
+        Assert.IsFalse(run.IsCompleted);
+        environment.CompleteRestore();
+        await run;
+    }
+
+    [TestMethod]
     public async Task DisconnectedConfiguratorRestoresMode()
     {
         var environment = new FakeEnvironment();
@@ -124,9 +168,12 @@ public sealed class ResolutionTestTests
         private readonly Channel<string> outgoing = Channel.CreateUnbounded<string>();
         private readonly TaskCompletionSource expired = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly FakeProcess apply = new();
+        private readonly FakeProcess restore = new();
         private DisplayMode? current = Before;
         public List<DisplayMode> Started { get; } = [];
         public bool ApplyKilled => apply.Killed;
+        public bool IgnoreApplyKill { set => apply.IgnoreKill = value; }
+        public bool IgnoreRestoreKill { set => restore.IgnoreKill = value; }
         public TimeSpan Now { get; private set; }
         public Task Delay(TimeSpan duration) => expired.Task;
         public ResolutionTest.IDisplayProcess Start(DisplayMode mode)
@@ -134,8 +181,7 @@ public sealed class ResolutionTestTests
             Started.Add(mode);
             if (Started.Count == 1) return apply;
             current = mode;
-            var restore = new FakeProcess();
-            restore.Complete(0);
+            if (!restore.IgnoreKill) restore.Complete(0);
             return restore;
         }
         public DisplayMode? CurrentMode() => current;
@@ -143,6 +189,8 @@ public sealed class ResolutionTestTests
         public Task SendAsync(string message) { outgoing.Writer.TryWrite(message); return Task.CompletedTask; }
         public void CompleteApply(DisplayMode mode) { current = mode; apply.Complete(0); }
         public void FailApply() => apply.Complete(1);
+        public void LoseDisplay() => current = null;
+        public void CompleteRestore() => restore.Complete(0);
         public void Advance(TimeSpan time) { Now = time; if (time >= TimeSpan.FromSeconds(15)) expired.TrySetResult(); }
         public void SetClock(TimeSpan time) => Now = time;
         public void Send(string message) => incoming.Writer.TryWrite(message);
@@ -155,8 +203,9 @@ public sealed class ResolutionTestTests
         private readonly TaskCompletionSource<int> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<int> Exit => exit.Task;
         public bool Killed { get; private set; }
+        public bool IgnoreKill { get; set; }
         public void Complete(int code) => exit.TrySetResult(code);
-        public void Kill() { Killed = true; Complete(-1); }
+        public void Kill() { Killed = true; if (!IgnoreKill) Complete(-1); }
         public void Dispose() { }
     }
 }

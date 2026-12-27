@@ -231,19 +231,24 @@ public static class ResolutionTest
             catch (Exception ex)
             {
                 await TrySend(environment, "RESULT The test process could not be stopped; recovery is not guaranteed. " + ex.Message);
-                apply.Dispose();
-                return;
+                await apply.Exit;
             }
             apply.Dispose();
         }
         try
         {
+            if (environment.CurrentMode() is null)
+            {
+                await TrySend(environment, "RESULT The original primary display is unavailable; recovery was not attempted. Check display settings.");
+                return;
+            }
             using var restore = environment.Start(previous);
             if (await Task.WhenAny(restore.Exit, environment.Delay(TimeSpan.FromSeconds(10))) != restore.Exit)
             {
-                restore.Kill();
-                await Task.WhenAny(restore.Exit, environment.Delay(TimeSpan.FromSeconds(5)));
+                try { restore.Kill(); }
+                catch (Exception ex) { await TrySend(environment, "RESULT The recovery process could not be stopped; check display settings. " + ex.Message); }
                 await TrySend(environment, "RESULT " + reason + " The recovery command timed out; check display settings.");
+                await restore.Exit;
                 return;
             }
             if (await restore.Exit != 0 || environment.CurrentMode() != previous)
@@ -294,6 +299,7 @@ public static class ResolutionTest
         private readonly System.Windows.Forms.Timer timer = new() { Interval = 200 };
         private readonly long deadline;
         private bool finished;
+        private bool confirmationPending;
         public event EventHandler<bool>? Decision;
         public ConfirmationDialog(long deadline)
         {
@@ -303,9 +309,13 @@ public static class ResolutionTest
             var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, Padding = new Padding(16) };
             var cancel = new Button { Text = "Restore previous mode", AutoSize = true };
             panel.Controls.Add(label); panel.Controls.Add(keep); panel.Controls.Add(cancel); Controls.Add(panel);
-            keep.Click += (_, _) => { keep.Enabled = false; cancel.Enabled = false; label.Text = "Waiting for confirmation…"; Decision?.Invoke(this, true); };
+            keep.Click += (_, _) => { confirmationPending = true; keep.Enabled = false; cancel.Enabled = false; label.Text = "Waiting for confirmation…"; Decision?.Invoke(this, true); };
             cancel.Click += (_, _) => Close();
-            FormClosing += (_, _) => { if (!finished) Decision?.Invoke(this, false); };
+            FormClosing += (_, e) =>
+            {
+                if (confirmationPending && !finished) e.Cancel = true;
+                else if (!finished) Decision?.Invoke(this, false);
+            };
             timer.Tick += (_, _) => UpdateCountdown(); timer.Start(); UpdateCountdown();
         }
         private void UpdateCountdown()

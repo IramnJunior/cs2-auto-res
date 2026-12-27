@@ -1,0 +1,40 @@
+namespace CS2AutoRes;
+
+public sealed class DisplaySelection
+{
+    public DisplaySnapshot Snapshot { get; private set; }
+    public DisplayMode? GameMode { get; private set; }
+    public DisplayMode? DesktopMode { get; private set; }
+
+    public DisplaySelection(DisplaySnapshot snapshot)
+    {
+        Snapshot = snapshot;
+        if (snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.CurrentMode is { } current && snapshot.Modes.Contains(current))
+            DesktopMode = current;
+    }
+
+    public bool SelectGame(DisplayMode mode)
+    {
+        if (!Snapshot.Monitors.Any(m => m.IsPrimary) || !Snapshot.Modes.Contains(mode)) return false;
+        GameMode = mode;
+        return true;
+    }
+
+    public bool SelectDesktop(DisplayMode mode)
+    {
+        if (!Snapshot.Monitors.Any(m => m.IsPrimary) || !Snapshot.Modes.Contains(mode)) return false;
+        DesktopMode = mode;
+        return true;
+    }
+
+    public void Refresh(DisplaySnapshot snapshot)
+    {
+        var oldPrimary = Snapshot.Monitors.Where(m => m.IsPrimary).ToArray();
+        var newPrimary = snapshot.Monitors.Where(m => m.IsPrimary).ToArray();
+        bool samePrimary = oldPrimary.Length == 1 && newPrimary.Length == 1 &&
+            oldPrimary[0].Identity is { Length: > 0 } identity && identity == newPrimary[0].Identity;
+        Snapshot = snapshot;
+        if (!samePrimary || GameMode is { } game && !snapshot.Modes.Contains(game)) GameMode = null;
+        if (!samePrimary || DesktopMode is { } desktop && !snapshot.Modes.Contains(desktop)) DesktopMode = null;
+    }
+}

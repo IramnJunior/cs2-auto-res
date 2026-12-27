@@ -4,7 +4,9 @@ CS2 AutoRes is a Windows desktop application for configuring resolution changes 
 
 ## Current functionality
 
-The configurator detects Steam libraries and the CS2 executable, or lets you choose an existing `cs2.exe` manually. The selection remains in memory as a draft and is lost when the window closes. Opening the configurator or choosing a path does not install or update automation, change scheduled tasks, or change audit policies.
+The configurator detects Steam libraries and the CS2 executable, or lets you choose an existing `cs2.exe` manually. It lists connected displays and allows choosing game and desktop modes reported by the primary display's driver. Selections remain in memory as drafts and are lost when the window closes. Opening the configurator or changing a selection does not change the display, install or update automation, change scheduled tasks, or change audit policies.
+
+Refresh rates are integer labels reported by Windows, not guarantees of exact fractional timings. If the primary monitor changes, update the configuration; until then saved values may be applied to the new primary monitor.
 
 ## Build and run
 

@@ -3,24 +3,31 @@ namespace CS2AutoRes;
 public sealed class Form1 : Form
 {
     private readonly GameSelection selection = new(SteamGameDetector.DetectInstalledGame(), File.Exists);
+    private readonly DisplaySelection displays = new(WindowsDisplays.Detect());
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill };
     private readonly TextBox path = new() { ReadOnly = true, Dock = DockStyle.Fill, AccessibleName = "CS2 executable path" };
     private readonly Label error = new() { AutoSize = true, ForeColor = Color.DarkRed, Dock = DockStyle.Fill };
+    private readonly Label monitorStatus = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
+    private readonly Label currentMode = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
+    private readonly ComboBox gameMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Game display mode" };
+    private readonly ComboBox desktopMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Desktop display mode" };
+    private bool updatingDisplays;
 
     public Form1()
     {
         Text = "CS2 AutoRes";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(500, 260);
-        ClientSize = new Size(620, 260);
+        MinimumSize = new Size(500, 360);
+        ClientSize = new Size(660, 700);
         AutoScaleMode = AutoScaleMode.Font;
 
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoScroll = true,
             Padding = new Padding(20),
             ColumnCount = 2,
-            RowCount = 6
+            RowCount = 15
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -36,18 +43,49 @@ public sealed class Form1 : Form
         layout.Controls.Add(choose, 1, 3);
         layout.Controls.Add(error, 0, 4);
         layout.SetColumnSpan(error, 2);
+
+        var displayTitle = new Label { Text = "Displays", Font = new Font(Font, FontStyle.Bold), AutoSize = true, Dock = DockStyle.Fill };
+        var refresh = new Button { Text = "Refresh displays", AutoSize = true, Anchor = AnchorStyles.Left };
+        refresh.Click += (_, _) => RefreshDisplays();
+        layout.Controls.Add(displayTitle, 0, 5);
+        layout.Controls.Add(refresh, 1, 5);
+        layout.Controls.Add(monitorStatus, 0, 6);
+        layout.SetColumnSpan(monitorStatus, 2);
+        layout.Controls.Add(currentMode, 0, 7);
+        layout.SetColumnSpan(currentMode, 2);
+        layout.Controls.Add(new Label { Text = "Game mode", AutoSize = true, Dock = DockStyle.Fill }, 0, 8);
+        layout.Controls.Add(gameMode, 0, 9);
+        layout.SetColumnSpan(gameMode, 2);
+        layout.Controls.Add(new Label { Text = "Desktop mode", AutoSize = true, Dock = DockStyle.Fill }, 0, 10);
+        layout.Controls.Add(desktopMode, 0, 11);
+        layout.SetColumnSpan(desktopMode, 2);
+        var precision = new Label
+        {
+            Text = "Refresh rates are integer labels reported by Windows. Fractional timings may share or differ from these labels; exact fractional timing cannot be selected or guaranteed here.",
+            AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0)
+        };
+        layout.Controls.Add(precision, 0, 12);
+        layout.SetColumnSpan(precision, 2);
+        var warning = new Label
+        {
+            Text = "If the primary monitor changes, update the configuration. Until then, saved values may be applied to the new primary monitor.",
+            AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0)
+        };
+        layout.Controls.Add(warning, 0, 13);
+        layout.SetColumnSpan(warning, 2);
         var note = new Label
         {
-            Text = "Selection is a draft. Choosing a path does not install or update automation.",
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            MaximumSize = new Size(540, 0)
+            Text = "Selections are drafts. Choosing a path or display mode does not install or update automation or change the display.",
+            AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0)
         };
-        layout.Controls.Add(note, 0, 5);
+        layout.Controls.Add(note, 0, 14);
         layout.SetColumnSpan(note, 2);
+        gameMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode); };
+        desktopMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && desktopMode.SelectedItem is DisplayMode mode) displays.SelectDesktop(mode); };
         Controls.Add(layout);
-        Activated += (_, _) => RefreshSelection();
+        Activated += (_, _) => { RefreshSelection(); RefreshDisplays(); };
         RefreshSelection();
+        ShowDisplays();
     }
 
     private void ChooseGame(object? sender, EventArgs e)
@@ -68,5 +106,33 @@ public sealed class Form1 : Form
         path.Text = selection.Path ?? "";
         status.Text = selection.Path is null ? "CS2 was not detected. Choose the game executable." :
             selection.IsAvailable ? "CS2 executable available." : "CS2 executable unavailable. Choose its new location.";
+    }
+
+    private void RefreshDisplays()
+    {
+        displays.Refresh(WindowsDisplays.Detect());
+        ShowDisplays();
+    }
+
+    private void ShowDisplays()
+    {
+        var snapshot = displays.Snapshot;
+        monitorStatus.Text = snapshot.Monitors.Count == 0 ? "No connected desktop displays detected. Refresh displays to retry." :
+            "Connected displays:\n" + string.Join("\n", snapshot.Monitors.Select(m => $"{m.Name} ({m.AdapterName}){(m.IsPrimary ? " — primary" : "")}"));
+        currentMode.Text = snapshot.CurrentMode is { } current ? $"Current Windows mode: {current}" : "Current primary display mode unavailable. Refresh displays to retry.";
+        updatingDisplays = true;
+        gameMode.Items.Clear();
+        desktopMode.Items.Clear();
+        foreach (var mode in snapshot.Modes)
+        {
+            gameMode.Items.Add(mode);
+            desktopMode.Items.Add(mode);
+        }
+        gameMode.SelectedItem = displays.GameMode;
+        desktopMode.SelectedItem = displays.DesktopMode;
+        gameMode.Enabled = desktopMode.Enabled = snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.Modes.Count > 0;
+        if (snapshot.Monitors.Any(m => m.IsPrimary) && snapshot.Modes.Count == 0)
+            currentMode.Text += " No selectable driver modes found; refresh displays to retry.";
+        updatingDisplays = false;
     }
 }

@@ -46,19 +46,32 @@ public static class NirCmd
     private static async Task<byte[]> DownloadAsync()
     {
         using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
-        using var response = await client.GetAsync("https://www.nirsoft.net/utils/nircmd-x64.zip", HttpCompletionOption.ResponseHeadersRead);
-        response.EnsureSuccessStatusCode();
-        await using var input = await response.Content.ReadAsStreamAsync();
-        using var output = new MemoryStream();
-        byte[] buffer = new byte[81920];
-        int count;
-        while ((count = await input.ReadAsync(buffer)) != 0)
+        using var client = new HttpClient(handler);
+        return await DownloadAsync(client, new Uri("https://www.nirsoft.net/utils/nircmd-x64.zip"), TimeSpan.FromSeconds(30));
+    }
+
+    internal static async Task<byte[]> DownloadAsync(HttpClient client, Uri source, TimeSpan timeout)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+        try
         {
-            if (output.Length + count > 20 * 1024 * 1024) throw new InvalidDataException("NirCmd download exceeds the size limit.");
-            output.Write(buffer, 0, count);
+            using var response = await client.GetAsync(source, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            response.EnsureSuccessStatusCode();
+            await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+            using var output = new MemoryStream();
+            byte[] buffer = new byte[81920];
+            int count;
+            while ((count = await input.ReadAsync(buffer.AsMemory(), deadline.Token)) != 0)
+            {
+                if (output.Length + count > 20 * 1024 * 1024) throw new InvalidDataException("NirCmd download exceeds the size limit.");
+                output.Write(buffer, 0, count);
+            }
+            return output.ToArray();
         }
-        return output.ToArray();
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("The NirCmd download timed out.", ex);
+        }
     }
 
     private static async Task<string> EnsureCoreAsync(string appDirectory, Func<Task<byte[]>> download, string archiveHash, Dictionary<string, string> hashes)

@@ -4,7 +4,10 @@ public sealed class Form1 : Form
 {
     private const string PrecisionNotice = "NirCmd can only apply unambiguous whole-number refresh rates. Fractional modes can be selected as drafts but cannot be tested.";
     private readonly GameSelection selection = new(SteamGameDetector.DetectInstalledGame(), File.Exists);
-    private readonly DisplaySelection displays = new(WindowsDisplays.Detect());
+    private readonly DisplaySelection displays;
+    private readonly Func<DisplaySnapshot> detectDisplays;
+    private readonly Func<Task<string>> ensureNirCmd;
+    private readonly Func<Form, string, DisplaySelection, Task> runResolutionTest;
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill };
     private readonly TextBox path = new() { ReadOnly = true, Dock = DockStyle.Fill, AccessibleName = "CS2 executable path" };
     private readonly Label error = new() { AutoSize = true, ForeColor = Color.DarkRed, Dock = DockStyle.Fill };
@@ -19,8 +22,14 @@ public sealed class Form1 : Form
     private bool updatingDisplays;
     private bool firstActivation = true;
 
-    public Form1()
+    public Form1() : this(WindowsDisplays.Detect, NirCmd.EnsureAsync, ResolutionTest.RunAsync) { }
+
+    internal Form1(Func<DisplaySnapshot> detectDisplays, Func<Task<string>> ensureNirCmd, Func<Form, string, DisplaySelection, Task> runResolutionTest)
     {
+        this.detectDisplays = detectDisplays;
+        this.ensureNirCmd = ensureNirCmd;
+        this.runResolutionTest = runResolutionTest;
+        displays = new DisplaySelection(detectDisplays());
         Text = "CS2 AutoRes";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(500, 360);
@@ -113,7 +122,7 @@ public sealed class Form1 : Form
     private async void TestGameMode(object? sender, EventArgs e)
     {
         var original = displays.Snapshot;
-        var fresh = WindowsDisplays.Detect();
+        var fresh = detectDisplays();
         if (ResolutionTest.Validate(original, fresh, displays.GameMode, out _) is { } reason)
         {
             displays.Refresh(fresh);
@@ -127,9 +136,9 @@ public sealed class Form1 : Form
         testStatus.Text = "Preparing verified NirCmd…";
         try
         {
-            string executable = await NirCmd.EnsureAsync();
+            string executable = await ensureNirCmd();
             testStatus.Text = "Testing display mode…";
-            await ResolutionTest.RunAsync(this, executable, displays);
+            await runResolutionTest(this, executable, displays);
             testStatus.Text = "";
         }
         catch (Exception ex)
@@ -176,7 +185,7 @@ public sealed class Form1 : Form
 
     private void RefreshDisplays()
     {
-        displays.Refresh(WindowsDisplays.Detect());
+        displays.Refresh(detectDisplays());
         ShowDisplays();
     }
 

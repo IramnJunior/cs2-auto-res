@@ -1,4 +1,7 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -41,6 +44,116 @@ public sealed class NirCmdTests
     {
         try { await task; Assert.Fail("An unverified installation was accepted."); }
         catch (InvalidOperationException e) when (e.InnerException is not null) { }
+    }
+
+    [STATestMethod]
+    public void StalledDownloadBodyShowsErrorAndAllowsASecondTest()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "nircmd-tests-" + Guid.NewGuid().ToString("N"));
+        string expected = Path.Combine(root, "NirCmd", "2.87", "nircmd.exe");
+        byte[] archive = Archive();
+        string hash = Hash(archive);
+        var pins = Pins();
+        var budget = TimeSpan.FromSeconds(1);
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var stop = new CancellationTokenSource();
+        var prefixSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.Start();
+        var source = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/archive.zip");
+
+        var before = new DisplayMode(1920, 1080, 60, 32, 0) { Timing = new(60, 1) };
+        var game = before with { Width = 640, Height = 480 };
+        var snapshot = new DisplaySnapshot([new("Test monitor", "DISPLAY1", "test-primary", true)], before, [before, game]);
+        var launches = new List<string>();
+        Task<string>? preparation = null;
+        using var form = new Form1(() => snapshot,
+            () => preparation = Ensure(root, () => NirCmd.DownloadAsync(client, source, budget), hash, pins),
+            (_, executable, _) => { launches.Add(executable); return Task.CompletedTask; });
+        ExceptionDispatchInfo? failure = null;
+        form.Shown += async (_, _) =>
+        {
+            try { await ExerciseButtonAsync(); }
+            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+            finally { form.Close(); }
+        };
+
+        Task server = ServeAsync();
+        try { Application.Run(form); }
+        finally
+        {
+            stop.Cancel();
+            try { server.GetAwaiter().GetResult(); }
+            finally
+            {
+                ((Task?)preparation)?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+        failure?.Throw();
+
+        async Task ExerciseButtonAsync()
+        {
+            using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var controls = form.Controls.OfType<TableLayoutPanel>().Single().Controls;
+            var combo = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Game display mode");
+            var button = controls.OfType<Button>().Single(c => c.Text == "Test game mode");
+            combo.SelectedItem = game;
+            Assert.IsTrue(button.Enabled);
+
+            var reenabled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            button.EnabledChanged += (_, _) => { if (button.Enabled) reenabled.TrySetResult(); };
+            button.PerformClick();
+            await prefixSent.Task.WaitAsync(guard.Token);
+            var status = controls.OfType<Label>().Single(c => c.Visible && c.Text == "Preparing verified NirCmd…");
+            Assert.IsFalse(button.Enabled);
+
+            try { await reenabled.Task.WaitAsync(guard.Token); }
+            catch (OperationCanceledException) when (guard.IsCancellationRequested)
+            {
+                Assert.Fail($"The response body is still open and the button did not recover: {status.Text}");
+            }
+            Assert.IsTrue(status.Visible);
+            StringAssert.StartsWith(status.Text, "Could not test the display mode:");
+            StringAssert.Contains(status.Text, "The NirCmd download timed out.");
+            StringAssert.Contains(status.Text, "try again");
+            Assert.IsEmpty(launches);
+            Assert.IsFalse(File.Exists(expected));
+            Assert.AreEqual(game, combo.SelectedItem);
+            Assert.IsTrue(button.Enabled);
+
+            reenabled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            button.PerformClick();
+            await reenabled.Task.WaitAsync(guard.Token);
+            CollectionAssert.AreEqual(new[] { expected }, launches);
+            CollectionAssert.AreEqual(Files["nircmd.exe"], File.ReadAllBytes(expected));
+            Assert.AreEqual("", status.Text);
+            Assert.IsTrue(button.Enabled);
+        }
+
+        async Task ServeAsync()
+        {
+            try
+            {
+                using var first = await listener.AcceptTcpClientAsync(stop.Token).ConfigureAwait(false);
+                await ReplyAsync(first, archive.AsMemory(0, 1)).ConfigureAwait(false);
+                prefixSent.SetResult();
+                using var second = await listener.AcceptTcpClientAsync(stop.Token).ConfigureAwait(false);
+                await ReplyAsync(second, archive).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+
+        async Task ReplyAsync(TcpClient connection, ReadOnlyMemory<byte> body)
+        {
+            var stream = connection.GetStream();
+            using var request = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+            while (await request.ReadLineAsync(stop.Token).ConfigureAwait(false) is { Length: > 0 }) { }
+            byte[] headers = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {archive.Length}\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(headers, stop.Token).ConfigureAwait(false);
+            await stream.WriteAsync(body, stop.Token).ConfigureAwait(false);
+            await stream.FlushAsync(stop.Token).ConfigureAwait(false);
+        }
     }
 
     [TestMethod]

@@ -205,88 +205,109 @@ public static class ResolutionTest
     public static async Task ExecuteAsync(IEnvironment environment, DisplayMode target, DisplayMode previous)
     {
         IDisplayProcess? apply = null;
-        bool applied = false;
-        string reason = "The test expired or was cancelled.";
-        Task<string?> incoming = environment.ReceiveAsync();
-        TimeSpan deadline = environment.Now + Duration;
         try
         {
-            apply = environment.Start(target);
-            await environment.SendAsync("START " + (Stopwatch.GetTimestamp() + (long)((deadline - environment.Now).TotalSeconds * Stopwatch.Frequency)));
-            Task expired = environment.Delay(MaxZero(deadline - environment.Now));
-            while (true)
-            {
-                if (environment.Now >= deadline) break;
-                if (incoming.IsCompleted)
-                {
-                    string? message = await incoming;
-                    if (environment.Now >= deadline) break;
-                    if (message == null || message == "CANCEL") { reason = "The test was cancelled or the configurator disconnected."; break; }
-                    if (message == "CONFIRM" && applied)
-                    {
-                        await environment.SendAsync("KEPT");
-                        apply.Dispose();
-                        return;
-                    }
-                    incoming = environment.ReceiveAsync();
-                }
-                if (!applied && apply.Exit.IsCompleted)
-                {
-                    int exit = await apply.Exit;
-                    if (environment.Now >= deadline) break;
-                    if (exit != 0 || environment.CurrentMode() != target)
-                    { reason = "The requested mode did not become active."; break; }
-                    if (environment.Now >= deadline) break;
-                    applied = true;
-                    await environment.SendAsync("APPLIED");
-                }
-                if (environment.Now >= deadline) break;
-                await Task.WhenAny(applied ? incoming : apply.Exit, incoming, expired);
-            }
-        }
-        catch (Exception ex) { reason = "The display test failed: " + ex.Message; }
-        if (apply != null)
-        {
+            bool applied = false;
+            string reason = "The test expired or was cancelled.";
+            Task<string?> incoming = environment.ReceiveAsync();
+            TimeSpan deadline = environment.Now + Duration;
             try
             {
-                if (!apply.Exit.IsCompleted)
+                apply = environment.Start(target);
+                await environment.SendAsync("START " + (Stopwatch.GetTimestamp() + (long)((deadline - environment.Now).TotalSeconds * Stopwatch.Frequency)));
+                Task expired = environment.Delay(MaxZero(deadline - environment.Now));
+                while (true)
                 {
-                    try { apply.Kill(); }
-                    catch (InvalidOperationException) when (apply.Exit.IsCompleted) { }
+                    if (environment.Now >= deadline) break;
+                    if (incoming.IsCompleted)
+                    {
+                        string? message = await incoming;
+                        if (environment.Now >= deadline) break;
+                        if (message == null || message == "CANCEL") { reason = "The test was cancelled or the configurator disconnected."; break; }
+                        if (message == "CONFIRM" && applied)
+                        {
+                            await environment.SendAsync("KEPT");
+                            return;
+                        }
+                        incoming = environment.ReceiveAsync();
+                    }
+                    if (!applied && apply.Exit.IsCompleted)
+                    {
+                        int exit = await apply.Exit;
+                        if (environment.Now >= deadline) break;
+                        if (exit != 0 || environment.CurrentMode() != target)
+                        { reason = "The requested mode did not become active."; break; }
+                        if (environment.Now >= deadline) break;
+                        applied = true;
+                        await environment.SendAsync("APPLIED");
+                    }
+                    if (environment.Now >= deadline) break;
+                    await Task.WhenAny(applied ? incoming : apply.Exit, incoming, expired);
                 }
-                if (await Task.WhenAny(apply.Exit, environment.Delay(TimeSpan.FromSeconds(5))) != apply.Exit)
-                    throw new TimeoutException("The test process did not exit after termination.");
-                await apply.Exit;
             }
-            catch (Exception ex)
+            catch (Exception ex) { reason = "The display test failed: " + ex.Message; }
+
+            Task<int>? applyExit = apply?.Exit;
+            if (applyExit is { IsCompleted: false })
             {
-                await TrySend(environment, "RESULT The test process could not be stopped; recovery is not guaranteed. " + ex.Message);
-                await apply.Exit;
+                try { apply!.Kill(); }
+                catch (Exception) { } // Exit can race the termination request; only the exit task proves the command stopped.
             }
-            apply.Dispose();
+            if (applyExit is null || applyExit.IsCompletedSuccessfully)
+            {
+                await RestoreAsync(environment, previous, reason, reportResult: true);
+                return;
+            }
+
+            Task provisional = RestoreAsync(environment, previous, reason, reportResult: false);
+            _ = TrySend(environment, "RESULT The test process has not exited. Recovery cannot be verified; check display settings.");
+            try
+            {
+                try { await applyExit; }
+                catch (Exception) { return; }
+                // Order the final write after apply exits, even if the provisional command is still running.
+                await RestoreAsync(environment, previous, reason, reportResult: false);
+            }
+            finally { await provisional; }
         }
+        finally { apply?.Dispose(); }
+    }
+
+    private static async Task RestoreAsync(IEnvironment environment, DisplayMode previous, string reason, bool reportResult)
+    {
         try
         {
             if (environment.CurrentMode() is null)
             {
-                await TrySend(environment, "RESULT The original primary display is unavailable; recovery was not attempted. Check display settings.");
+                if (reportResult)
+                    await TrySend(environment, "RESULT The original primary display is unavailable; recovery was not attempted. Check display settings.");
                 return;
             }
             using var restore = environment.Start(previous);
             if (await Task.WhenAny(restore.Exit, environment.Delay(TimeSpan.FromSeconds(10))) != restore.Exit)
             {
                 try { restore.Kill(); }
-                catch (Exception ex) { await TrySend(environment, "RESULT The recovery process could not be stopped; check display settings. " + ex.Message); }
-                await TrySend(environment, "RESULT " + reason + " The recovery command timed out; check display settings.");
+                catch (Exception ex)
+                {
+                    if (reportResult)
+                        await TrySend(environment, "RESULT The recovery process could not be stopped; check display settings. " + ex.Message);
+                }
+                if (reportResult)
+                    await TrySend(environment, "RESULT " + reason + " The recovery command timed out; check display settings.");
                 await restore.Exit;
                 return;
             }
-            if (await restore.Exit != 0 || environment.CurrentMode() != previous)
-                await TrySend(environment, "RESULT " + reason + " Recovery did not restore the previous mode; check display settings.");
-            else
-                await TrySend(environment, "RESULT " + reason + " The previous mode was restored.");
+            bool restored = await restore.Exit == 0 && environment.CurrentMode() == previous;
+            if (reportResult)
+                await TrySend(environment, "RESULT " + reason + (restored
+                    ? " The previous mode was restored."
+                    : " Recovery did not restore the previous mode; check display settings."));
         }
-        catch (Exception ex) { await TrySend(environment, "RESULT " + reason + " Recovery failed; check display settings. " + ex.Message); }
+        catch (Exception ex)
+        {
+            if (reportResult)
+                await TrySend(environment, "RESULT " + reason + " Recovery failed; check display settings. " + ex.Message);
+        }
     }
 
     private static TimeSpan MaxZero(TimeSpan value) => value > TimeSpan.Zero ? value : TimeSpan.Zero;

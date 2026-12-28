@@ -24,13 +24,35 @@ public static class ResolutionTest
             game.Width <= 0 || game.Height <= 0 || game.BitsPerPixel <= 0 || game.Frequency <= 1 ||
             current.Width <= 0 || current.Height <= 0 || current.BitsPerPixel <= 0 || current.Frequency <= 1)
             return "The selected mode or the current primary display mode is no longer available. Refresh displays and try again.";
-        previous = current;
-        bool Ambiguous(DisplayMode mode) => mode.Flags != 0 || fresh.Modes.Any(other =>
-            other.Width == mode.Width && other.Height == mode.Height && other.BitsPerPixel == mode.BitsPerPixel &&
-            other.Frequency == mode.Frequency && other.Flags != mode.Flags);
-        if (Ambiguous(game) || Ambiguous(current))
-            return "NirCmd cannot reliably represent the display flags for the selected or current mode. No display change was made.";
-        return null;
+        string? reason = GetNirCmdBlockReason(fresh, game, "selected game mode") ??
+            GetNirCmdBlockReason(fresh, current, "current mode needed for rollback");
+        if (reason is null) previous = current;
+        return reason;
+    }
+
+    private static string? GetNirCmdBlockReason(DisplaySnapshot snapshot, DisplayMode mode, string role)
+    {
+        const string flagsReason = "NirCmd cannot reliably represent the display flags for the selected or current mode. No display change was made.";
+        if (mode.Flags != 0) return flagsReason;
+
+        bool exactMatch = false, conflictingTiming = false, unknownTiming = false;
+        foreach (var candidate in snapshot.Modes)
+        {
+            if (candidate.Width != mode.Width || candidate.Height != mode.Height ||
+                candidate.BitsPerPixel != mode.BitsPerPixel || candidate.Frequency != mode.Frequency) continue;
+            if (candidate.Flags != mode.Flags) return flagsReason;
+            if (candidate == mode) exactMatch = true;
+            else if (candidate.Timing is { Numerator: > 0, Denominator: > 0 }) conflictingTiming = true;
+            else unknownTiming = true;
+        }
+
+        if (mode.Timing is { Numerator: > 0, Denominator: > 0 } timing)
+        {
+            if (timing.Denominator != 1 || timing.Numerator != mode.Frequency || conflictingTiming)
+                return $"NirCmd cannot select the {role} unambiguously. The command uses a whole-number refresh-rate label, but the driver reports a fractional or conflicting timing. No display change was made.";
+            if (exactMatch && !unknownTiming) return null;
+        }
+        return $"Windows did not report an exact, unambiguous refresh rate for the {role}. Choose a mode with a verified whole-number refresh rate. No display change was made.";
     }
 
     public static async Task RunAsync(Form owner, string executable, DisplaySelection displays)
@@ -66,6 +88,11 @@ public static class ResolutionTest
                 throw new InvalidOperationException("The rollback worker could not be authenticated or another test is already active.");
             await writer.WriteLineAsync(JsonSerializer.Serialize(new WorkerRequest(executable, selected!.Value, previous, fresh.Monitors.Single(m => m.IsPrimary).Identity!)));
             string? first = await reader.ReadLineAsync(timeout.Token);
+            if (first is not null && first.StartsWith("BLOCKED ", StringComparison.Ordinal))
+            {
+                Show(owner, first[8..], MessageBoxIcon.Warning);
+                return;
+            }
             if (first == null || !first.StartsWith("START ", StringComparison.Ordinal) || !long.TryParse(first.AsSpan(6), out long deadline))
                 throw new InvalidOperationException(first is { Length: > 0 } ? first : "The rollback worker did not start the test.");
 
@@ -145,10 +172,13 @@ public static class ResolutionTest
         if (request == null) return;
         var snapshot = WindowsDisplays.Detect();
         var primary = snapshot.Monitors.Where(m => m.IsPrimary).ToArray();
-        if (primary.Length != 1 || primary[0].Identity != request.Identity || snapshot.CurrentMode != request.Previous ||
-            Validate(snapshot, snapshot, request.Target, out _) != null)
+        const string changed = "The primary display or its mode changed before the test could start. Refresh displays and try again.";
+        string? reason = primary.Length != 1 || primary[0].Identity != request.Identity
+            ? changed : Validate(snapshot, snapshot, request.Target, out _);
+        if (reason is null && snapshot.CurrentMode != request.Previous) reason = changed;
+        if (reason is not null)
         {
-            await writer.WriteLineAsync("The primary display or its mode changed before the test could start. Refresh displays and try again.");
+            await writer.WriteLineAsync("BLOCKED " + reason);
             return;
         }
         await ExecuteAsync(new WorkerEnvironment(request.Executable, request.Identity, reader, writer), request.Target, request.Previous);
@@ -268,7 +298,7 @@ public static class ResolutionTest
         public Task Delay(TimeSpan duration) => Task.Delay(duration);
         public DisplayMode? CurrentMode()
         {
-            var snapshot = WindowsDisplays.Detect();
+            var snapshot = WindowsDisplays.DetectCurrent();
             var primary = snapshot.Monitors.Where(m => m.IsPrimary).ToArray();
             return primary.Length == 1 && primary[0].Identity == identity ? snapshot.CurrentMode : null;
         }

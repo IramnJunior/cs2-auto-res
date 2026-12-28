@@ -1,10 +1,43 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 
 namespace CS2AutoRes;
 
+public readonly record struct RefreshRate
+{
+    public uint Numerator { get; }
+    public uint Denominator { get; }
+
+    [JsonConstructor]
+    public RefreshRate(uint numerator, uint denominator)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(numerator);
+        ArgumentOutOfRangeException.ThrowIfZero(denominator);
+        uint gcd = numerator;
+        for (uint remainder = denominator; remainder != 0;)
+            (gcd, remainder) = (remainder, gcd % remainder);
+        Numerator = numerator / gcd;
+        Denominator = denominator / gcd;
+    }
+}
+
 public readonly record struct DisplayMode(int Width, int Height, int Frequency, int BitsPerPixel, int Flags)
 {
-    public override string ToString() => $"{Width} × {Height} — {Frequency} Windows-reported Hz, {BitsPerPixel}-bit, flags 0x{Flags:X}";
+    public RefreshRate? Timing { get; init; }
+
+    public override string ToString()
+    {
+        string rate = Timing switch
+        {
+            { Denominator: 1 } whole => $"{whole.Numerator} Hz",
+            { Denominator: > 1 } fraction =>
+                $"{(decimal)fraction.Numerator / fraction.Denominator:F3} Hz ({fraction.Numerator}/{fraction.Denominator})",
+            _ => $"{Frequency} Windows-reported Hz (exact timing unavailable)"
+        };
+        if (Timing is { Denominator: > 0 } timing && (ulong)timing.Numerator != (ulong)timing.Denominator * (uint)Frequency)
+            rate += $" (Windows label: {Frequency} Hz)";
+        return $"{Width} × {Height} — {rate}, {BitsPerPixel}-bit, flags 0x{Flags:X}";
+    }
 }
 
 public sealed record DisplayMonitor(string Name, string AdapterName, string? Identity, bool IsPrimary);
@@ -12,11 +45,16 @@ public sealed record DisplaySnapshot(IReadOnlyList<DisplayMonitor> Monitors, Dis
 
 public static class WindowsDisplays
 {
-    public static DisplaySnapshot Detect()
+    public static DisplaySnapshot Detect() => Detect(includeModes: true);
+
+    internal static DisplaySnapshot DetectCurrent() => Detect(includeModes: false);
+
+    private static DisplaySnapshot Detect(bool includeModes)
     {
         var monitors = new List<DisplayMonitor>();
         DisplayMode? current = null;
-        var modes = new List<DisplayMode>();
+        List<DisplayMode>? modes = includeModes ? [] : null;
+        IReadOnlyList<DisplayMode> driverModes = [];
         for (uint index = 0; ; index++)
         {
             var adapter = Device.Create();
@@ -36,7 +74,12 @@ public static class WindowsDisplays
             if (!found) monitors.Add(new DisplayMonitor(adapter.DeviceString, adapter.DeviceName, null, primary));
             if (!primary) continue;
             var settings = DevMode.Create();
-            if (EnumDisplaySettings(adapter.DeviceName, -1, ref settings)) current = settings.Mode;
+            current = EnumDisplaySettings(adapter.DeviceName, -1, ref settings) ? settings.Mode : null;
+            var (currentTiming, catalog) = WindowsDisplayTimings.Read(
+                adapter.DeviceName, current, settings.DisplayOrientation, includeModes);
+            if (current is { } active) current = active with { Timing = currentTiming };
+            if (modes is null) continue;
+            driverModes = catalog;
             for (int modeIndex = 0; ; modeIndex++)
             {
                 settings = DevMode.Create();
@@ -46,7 +89,22 @@ public static class WindowsDisplays
                     modes.Add(mode);
             }
         }
-        return new DisplaySnapshot(monitors, current, modes);
+        return new DisplaySnapshot(monitors, current, modes is null ? [] : MergeDriverModes(modes, driverModes));
+    }
+
+    internal static IReadOnlyList<DisplayMode> MergeDriverModes(
+        IReadOnlyList<DisplayMode> legacyModes, IReadOnlyList<DisplayMode> driverModes)
+    {
+        if (driverModes.Count == 0) return legacyModes;
+        var byLegacyMode = driverModes.ToLookup(mode => mode with { Timing = null });
+        var modes = new List<DisplayMode>();
+        foreach (var legacy in legacyModes)
+        {
+            var matches = byLegacyMode[legacy];
+            if (matches.Any()) modes.AddRange(matches.Distinct());
+            else modes.Add(legacy);
+        }
+        return modes;
     }
 
     [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode)]

@@ -2,6 +2,7 @@ namespace CS2AutoRes;
 
 public sealed class Form1 : Form
 {
+    private const string PrecisionNotice = "NirCmd can only apply unambiguous whole-number refresh rates. Fractional modes can be selected as drafts but cannot be tested.";
     private readonly GameSelection selection = new(SteamGameDetector.DetectInstalledGame(), File.Exists);
     private readonly DisplaySelection displays = new(WindowsDisplays.Detect());
     private readonly Label status = new() { AutoSize = true, Dock = DockStyle.Fill };
@@ -13,6 +14,7 @@ public sealed class Form1 : Form
     private readonly ComboBox desktopMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Desktop display mode" };
     private readonly Button testMode = new() { Text = "Test game mode", AutoSize = true, Anchor = AnchorStyles.Left, Enabled = false };
     private readonly Label testStatus = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
+    private readonly Label precision = new() { AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0) };
     private bool testing;
     private bool updatingDisplays;
     private bool firstActivation = true;
@@ -63,11 +65,6 @@ public sealed class Form1 : Form
         layout.Controls.Add(new Label { Text = "Desktop mode", AutoSize = true, Dock = DockStyle.Fill }, 0, 10);
         layout.Controls.Add(desktopMode, 0, 11);
         layout.SetColumnSpan(desktopMode, 2);
-        var precision = new Label
-        {
-            Text = "Refresh rates are integer labels reported by Windows. Fractional timings may share or differ from these labels; exact fractional timing cannot be selected or guaranteed here.",
-            AutoSize = true, Dock = DockStyle.Fill, MaximumSize = new Size(560, 0)
-        };
         layout.Controls.Add(precision, 0, 12);
         layout.SetColumnSpan(precision, 2);
         var warning = new Label
@@ -97,7 +94,8 @@ public sealed class Form1 : Form
         layout.SetColumnSpan(testStatus, 2);
         gameMode.SelectedIndexChanged += (_, _) =>
         {
-            if (!updatingDisplays && gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode);
+            if (updatingDisplays) return;
+            if (gameMode.SelectedItem is DisplayMode mode) displays.SelectGame(mode);
             UpdateTestButton();
         };
         desktopMode.SelectedIndexChanged += (_, _) => { if (!updatingDisplays && desktopMode.SelectedItem is DisplayMode mode) displays.SelectDesktop(mode); };
@@ -114,6 +112,16 @@ public sealed class Form1 : Form
 
     private async void TestGameMode(object? sender, EventArgs e)
     {
+        var original = displays.Snapshot;
+        var fresh = WindowsDisplays.Detect();
+        if (ResolutionTest.Validate(original, fresh, displays.GameMode, out _) is { } reason)
+        {
+            displays.Refresh(fresh);
+            ShowDisplays();
+            testStatus.Text = reason;
+            return;
+        }
+
         testing = true;
         UpdateTestButton();
         testStatus.Text = "Preparing verified NirCmd…";
@@ -138,7 +146,11 @@ public sealed class Form1 : Form
 
     private void UpdateTestButton()
     {
-        testMode.Enabled = !testing && displays.IsAvailable && displays.GameMode is not null;
+        var snapshot = displays.Snapshot;
+        var game = displays.GameMode;
+        string? reason = game is null ? null : ResolutionTest.Validate(snapshot, snapshot, game, out _);
+        precision.Text = reason is null ? PrecisionNotice : PrecisionNotice + "\n" + reason;
+        testMode.Enabled = !testing && displays.IsAvailable && game is not null && reason is null;
         gameMode.Enabled = desktopMode.Enabled = !testing && displays.IsAvailable;
     }
 

@@ -3,3 +3,8 @@
 .vs/
 TestResults/
 *.user
+/AGENTS.md
+/.agents/
+/.scratch/
+/docs/agents/
+/WATCHDOG.yml
